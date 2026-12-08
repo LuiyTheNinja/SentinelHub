@@ -1,8 +1,4 @@
-<!-- SentinelHub_20260628002917_5247 -->
-
-# SentinelHub: Ultra-Precise Orbit-Optimized Data Pipeline
-
-> "Empowering data-driven decision making through seamless, real-time data delivery."
+# SentinelHub
 
 SentinelHub is a small Python tool for delivering data between the local
 filesystem and cloud object storage. It can be used from the command line,
@@ -13,6 +9,23 @@ It can also respond to [Wazuh](https://wazuh.com/) alerts: send a
 notification, keep a copy of the alert, and isolate or stop the affected
 EC2 instance when a finding crosses a threshold you choose. See
 [Wazuh alert response](#wazuh-alert-response).
+
+## Project status
+
+This repository began as a fork of `nancodero/SentinelHub`. The original
+repository and its owner's GitHub account are no longer available (as of
+December 2026), so this copy is now maintained independently by
+[LuiyTheNinja](https://github.com/LuiyTheNinja).
+
+* The original project was an empty skeleton. The storage providers, the
+  command line, the Lambda handler and the Wazuh alert response were added
+  in this fork.
+* Development continues here. Issues and pull requests are welcome in this
+  repository.
+* Parts of the code, in particular the storage providers and the Wazuh
+  response engine, will be reused in upcoming projects.
+* The original MIT license and copyright notice are kept, see
+  [LICENSE](LICENSE).
 
 ## Provider support
 
@@ -50,7 +63,7 @@ not need the Azure packages and the other way round.
 ## Installation
 
 ```bash
-git clone https://github.com/nancodero/SentinelHub.git
+git clone https://github.com/LuiyTheNinja/SentinelHub.git
 cd SentinelHub
 
 python -m venv .venv

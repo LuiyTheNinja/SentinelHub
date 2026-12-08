@@ -2,7 +2,8 @@
 """
 Main module for SentinelHub application.
 
-Moves data between the local filesystem, Amazon S3 and Azure Blob Storage.
+Moves data between the local filesystem, Amazon S3 and Azure Blob Storage,
+and responds to Wazuh alerts (see the wazuh_response package).
 Run ``python sentinelhub.py --help`` for the command line usage.
 """
 
@@ -285,6 +286,9 @@ def _build_parser() -> argparse.ArgumentParser:
     presign.add_argument('--expires-in', type=int, default=3600, metavar='SECONDS',
                          help='Validity in seconds (default 3600, max 604800)')
     presign.add_argument('--method', choices=['GET', 'PUT'], default='GET')
+
+    from wazuh_response import cli as wazuh_cli
+    wazuh_cli.add_parser(commands)
     return parser
 
 
@@ -302,7 +306,10 @@ def _aws_options(args: argparse.Namespace) -> dict:
     return {key: value for key, value in options.items() if value is not None}
 
 
-def _run_command(app: SentinelHub, args: argparse.Namespace) -> None:
+def _run_command(app: SentinelHub, args: argparse.Namespace) -> int:
+    if args.command == 'wazuh':
+        from wazuh_response import cli as wazuh_cli
+        return wazuh_cli.run(args)
     if args.command == 'check':
         for key, value in app.check(args.provider).items():
             print("%-10s %s" % (key, value))
@@ -311,7 +318,7 @@ def _run_command(app: SentinelHub, args: argparse.Namespace) -> None:
         if not location.is_local and not location.container:
             for name in app.list_containers(location.provider):
                 print(name)
-            return
+            return 0
         for item in app.list_objects(args.location):
             modified = item.last_modified.strftime('%Y-%m-%d %H:%M:%S') if item.last_modified else '-'
             print("%-19s %12d  %s" % (modified, item.size, item.key))
@@ -321,6 +328,7 @@ def _run_command(app: SentinelHub, args: argparse.Namespace) -> None:
         app.logger.info("%s %d object(s)", "Would copy" if args.dry_run else "Copied", count)
     elif args.command == 'presign':
         print(app.presign(args.location, expires_in=args.expires_in, method=args.method))
+    return 0
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -333,11 +341,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0 if app.run() else 1
 
     try:
-        _run_command(app, args)
+        return _run_command(app, args)
     except (ProviderError, ValueError, OSError) as exc:
         app.logger.error("%s", exc, exc_info=args.verbose)
         return 1
-    return 0
 
 
 if __name__ == "__main__":

@@ -9,6 +9,11 @@ filesystem and cloud object storage. It can be used from the command line,
 imported as a library, or deployed as an AWS Lambda function that forwards
 objects as soon as they arrive in a bucket.
 
+It can also respond to [Wazuh](https://wazuh.com/) alerts: send a
+notification, keep a copy of the alert, and isolate or stop the affected
+EC2 instance when a finding crosses a threshold you choose. See
+[Wazuh alert response](#wazuh-alert-response).
+
 ## Provider support
 
 | Capability                         | Amazon S3 | Azure Blob Storage |
@@ -26,13 +31,16 @@ objects as soon as they arrive in a bucket.
 | Custom endpoint (LocalStack, MinIO)|    yes    |   Azurite only     |
 | Event-driven delivery              |  Lambda   |         no         |
 | Delete (library only)              |    yes    |         no         |
+| Wazuh: archive alerts              |    yes    |        yes         |
+| Wazuh: notify, isolate, stop       |    yes    |         no         |
 
 AWS is the main target. Azure support is limited on purpose and should be
 treated as experimental, see [Azure Blob Storage](#azure-blob-storage).
 
 ## Requirements
 
-* Python 3.9+
+* Python 3.9+ (3.10 or newer recommended, current boto3 releases no longer
+  support 3.9)
 * `boto3` for AWS
 * `azure-storage-blob` and `azure-identity` for Azure (optional)
 
@@ -81,6 +89,7 @@ python sentinelhub.py [-v] [AWS options] COMMAND ...
 | `ls LOCATION`                  | List objects below a prefix; `ls s3://` lists buckets    |
 | `cp [-r] [--dry-run] SRC DST`  | Copy a file/object, or a whole directory/prefix with `-r`|
 | `presign LOCATION`             | Print a pre-signed URL (S3 only)                         |
+| `wazuh {evaluate,process,restore}` | Respond to Wazuh alerts, see [below](#wazuh-alert-response) |
 
 A location is a local path or one of:
 
@@ -287,6 +296,245 @@ python sentinelhub.py cp az://landing/exports/a.csv ./a.csv
 Copies between S3 and Azure work, but go through a temporary file on the
 machine that runs the command.
 
+## Wazuh alert response
+
+SentinelHub can sit behind a [Wazuh](https://wazuh.com/) manager and act on
+its alerts. Wazuh does the detection, including matching installed packages
+against known CVEs; SentinelHub decides what an alert is worth and carries
+out the response in the cloud:
+
+```
+Wazuh manager --alert--> custom-sentinelhub --> policy --> notify   (SNS)
+                                                           archive  (S3 / Azure Blob)
+                                                           isolate  (EC2 security groups)
+                                                           stop     (EC2)
+```
+
+How severe an alert is comes from two numbers:
+
+* the **CVSS base score** (0 to 10) for vulnerability alerts. It is read
+  from `data.vulnerability.score.base` (Wazuh 4.8 and later) or
+  `data.vulnerability.cvss` (older versions).
+* the **Wazuh rule level** (0 to 15) for every alert.
+
+### Policy file
+
+Thresholds and actions live in a JSON file. Start from
+[`wazuh-policy.example.json`](wazuh-policy.example.json):
+
+```json
+{
+  "dry_run": true,
+  "aws": {
+    "region": "us-east-1",
+    "sns_topic_arn": "arn:aws:sns:us-east-1:123456789012:security-alerts"
+  },
+  "archive": ["s3://my-security-bucket/wazuh-alerts/"],
+  "rules": [
+    {"name": "record-high-cves",       "min_cvss": 7.0,  "actions": ["archive"]},
+    {"name": "alert-on-critical-cves", "min_cvss": 9.0,  "actions": ["archive", "notify"]},
+    {"name": "contain-cvss-10",        "min_cvss": 10.0, "actions": ["archive", "notify", "isolate"]},
+    {"name": "alert-on-severe-events", "min_level": 12,  "actions": ["archive", "notify"]}
+  ]
+}
+```
+
+A rule matches when all of its conditions hold. The actions of every
+matching rule are combined, so with the file above a CVSS 9.8 finding is
+archived and announced, and a CVSS 10 finding is also isolated.
+
+| Rule setting | Meaning                                                              |
+| ------------ | -------------------------------------------------------------------- |
+| `name`       | Shown in reports and notifications                                   |
+| `min_cvss`   | Matches vulnerability alerts with this CVSS score or higher          |
+| `min_level`  | Matches alerts with this Wazuh rule level or higher                  |
+| `groups`     | Matches alerts whose rule is in at least one of these Wazuh groups   |
+| `actions`    | Any of `notify`, `archive`, `isolate`, `stop`                        |
+
+| Action    | What happens                                                                 |
+| --------- | ---------------------------------------------------------------------------- |
+| `notify`  | A JSON summary is published to the SNS topic                                 |
+| `archive` | The full alert is written to every `archive` location (`s3://` or `az://`)   |
+| `isolate` | All security groups of the instance are replaced by an empty quarantine group, which blocks traffic in both directions |
+| `stop`    | The instance is stopped (not terminated)                                     |
+
+Remediation runs first (`isolate`, then `stop`), followed by `archive` and
+`notify`, so the notification says how the remediation went. A failed
+action does not hold up the others.
+
+| Top level setting                | Default                  | Meaning                                         |
+| -------------------------------- | ------------------------ | ----------------------------------------------- |
+| `dry_run`                        | `true`                   | Report `isolate`/`stop` instead of doing them   |
+| `archive`                        | none                     | Location or list of locations for alert copies  |
+| `aws.region`, `aws.profile`      | boto3 defaults           | Where the instances are, and which credentials  |
+| `aws.sns_topic_arn`              | none                     | Topic for `notify`                              |
+| `aws.quarantine_security_group`  | `sentinelhub-quarantine` | Group id, or a name that is created per VPC     |
+| `aws.instance_id_label`          | `aws.instance-id`        | Agent label that holds the instance id          |
+| `aws.resolve_by_private_ip`      | `false`                  | Fall back to looking up the agent IP in EC2     |
+| `aws.protected_tag`              | `sentinelhub:protected`  | Instances with this tag are never touched       |
+
+The file is checked strictly. Unknown settings, unknown actions and rules
+without a condition are rejected rather than ignored, because a typo in a
+threshold should not silently turn into "isolate everything".
+
+### Safety nets
+
+Stopping or cutting off a server is a drastic response, so:
+
+* **Dry run is the default.** Until `"dry_run": false` is set, `isolate` and
+  `stop` are only reported. The instance is still looked up, so a dry run
+  shows the same skips and lookup failures the real run would. Notifications
+  are sent as usual, marked `[dry run]`, which makes it possible to watch
+  what a threshold would have done before trusting it.
+* **Protected instances.** Anything tagged `sentinelhub:protected` is left
+  alone, whatever the score.
+* **Resolved findings are ignored.** Wazuh also raises an alert when a
+  vulnerability disappears (status `Solved`); those never match a
+  `min_cvss` rule.
+* **No guessing.** If the instance behind an agent cannot be identified,
+  the remediation is reported as failed and nothing is changed.
+* **Isolation is reversible.** The original security groups are stored in a
+  tag on each network interface and a person puts them back with one
+  command once the problem is dealt with:
+
+  ```bash
+  python sentinelhub.py wazuh restore i-0123456789abcdef0 --policy policy.json
+  ```
+
+  An isolated instance carries the tag `sentinelhub:quarantined` with the
+  time and the CVE or rule that caused it. Later alerts for the same
+  instance leave it as it is. `restore` only puts the security groups
+  back; an instance that was stopped has to be started by hand.
+
+Two things isolation does not do:
+
+* Security groups are stateful. A connection that was already open and is
+  being tracked can keep flowing for a while after the swap (see
+  [connection tracking](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/security-group-connection-tracking.html)
+  in the EC2 documentation). Combine `isolate` with `stop` when that is not
+  acceptable, or block the subnet with a network ACL.
+* An Auto Scaling group will see a stopped instance as unhealthy and
+  replace it. Put such instances in standby or mark them protected if that
+  is not what you want.
+
+### Matching agents to instances
+
+SentinelHub needs to know which EC2 instance a Wazuh agent runs on. In
+order of preference:
+
+1. An agent label. Add it to the agent's `ossec.conf`:
+
+   ```xml
+   <labels>
+     <label key="aws.instance-id">i-0123456789abcdef0</label>
+   </labels>
+   ```
+
+2. An agent that is named after its instance id.
+3. The agent's private IP address, only with `"resolve_by_private_ip": true`
+   and only if exactly one instance in the region has that address. This is
+   off by default because private ranges repeat across VPCs.
+
+### Trying it out
+
+```bash
+# What would the policy do with this alert? Touches nothing.
+python sentinelhub.py wazuh evaluate alert.json --policy policy.json
+
+# Apply the policy. Prints a JSON report, exit code 1 if an action failed.
+python sentinelhub.py wazuh process alert.json --policy policy.json
+```
+
+`alert.json` is one alert as Wazuh writes it to
+`/var/ossec/logs/alerts/alerts.json` (one JSON object per line). The policy
+path can also come from the `SENTINELHUB_WAZUH_POLICY` variable.
+
+### Connecting it to the Wazuh manager
+
+On the Wazuh manager:
+
+1. Put SentinelHub in `/opt/sentinelhub` and install `requirements.txt` for
+   the `python3` that the `wazuh` user runs.
+2. Copy your policy to `/var/ossec/etc/sentinelhub-policy.json`.
+3. Install the integration script:
+
+   ```bash
+   cp integrations/custom-sentinelhub /var/ossec/integrations/
+   chmod 750 /var/ossec/integrations/custom-sentinelhub
+   chown root:wazuh /var/ossec/integrations/custom-sentinelhub
+   ```
+
+4. Add this to `/var/ossec/etc/ossec.conf` inside `<ossec_config>` and
+   restart the manager. `<level>` keeps low level noise away from the
+   script; the policy decides what happens with the rest.
+
+   ```xml
+   <integration>
+     <name>custom-sentinelhub</name>
+     <level>7</level>
+     <alert_format>json</alert_format>
+   </integration>
+   ```
+
+The script runs as the `wazuh` user, which therefore needs AWS credentials.
+On EC2 an instance role is the simplest way. Other paths than the two above
+can be set at the top of the script. Problems show up in
+`/var/ossec/logs/ossec.log` (search for `wazuh-integratord`).
+
+### IAM permissions for the response
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "sns:Publish",
+      "Resource": "arn:aws:sns:us-east-1:123456789012:security-alerts"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::my-security-bucket/wazuh-alerts/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeSecurityGroups",
+        "ec2:CreateSecurityGroup",
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:ModifyNetworkInterfaceAttribute",
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "ec2:StopInstances"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+Leave out what the policy file does not use: without `isolate` and `stop`
+none of the EC2 statement is needed, and a dry run only needs
+`ec2:DescribeInstances` from it. `ec2:CreateSecurityGroup` and
+`ec2:RevokeSecurityGroupEgress` are only used to create the quarantine
+group the first time; create it yourself (no inbound and no outbound rules)
+and pass its id to drop them.
+
+### Status
+
+* Written against the alert format of Wazuh 4.x. The tests use sample
+  alerts and moto's emulation of EC2, SNS and S3. It has not been run under
+  a live Wazuh manager or against a real AWS account yet, so keep
+  `dry_run` on until you have watched it handle your own alerts.
+* Remediation is AWS only. For Azure the only supported piece is
+  `archive` to an `az://` location.
+* One alert is handled per invocation. There is no de-duplication of
+  notifications; use `<level>` in the integration block and the policy
+  thresholds to control the volume.
+
 ## Using it from Python
 
 ```python
@@ -328,9 +576,16 @@ providers/
     base.py              provider interface, shared types and errors
     aws.py               Amazon S3
     azure.py             Azure Blob Storage
-test_sentinelhub.py      core and copy logic (no SDK needed)
-test_aws_provider.py     S3 provider, command line and Lambda handler (moto)
-test_azure_provider.py   Azure provider (stubbed client + optional Azurite)
+wazuh_response/
+    alert.py             parsing of Wazuh alerts
+    policy.py            policy file: validation and rule matching
+    aws.py               SNS notifications, EC2 isolate/stop/restore
+    engine.py            applies a policy to an alert
+    cli.py               the "wazuh" commands
+integrations/
+    custom-sentinelhub   script the Wazuh manager calls for each alert
+wazuh-policy.example.json
+test_*.py                one test file per module, see Testing
 ```
 
 ## Testing
@@ -341,9 +596,23 @@ python -m unittest
 ```
 
 No cloud account is needed. The AWS tests run against
-[moto](https://github.com/getmoto/moto), which emulates S3 and STS in
-memory, and they set fake credentials so a real account is never touched.
+[moto](https://github.com/getmoto/moto), which emulates S3, STS, EC2 and
+SNS in memory, and they set fake credentials so a real account is never
+touched.
 Tests for a provider are skipped when its SDK is not installed.
+
+| Test file                    | Covers                                                        |
+| ---------------------------- | ------------------------------------------------------------- |
+| `test_sentinelhub.py`        | `sentinelhub.py`: copy logic and the command line (no SDK needed) |
+| `test_providers.py`          | `providers/__init__.py`, `providers/base.py` (no SDK needed)  |
+| `test_aws_provider.py`       | `providers/aws.py` and the S3 commands                        |
+| `test_aws_lambda.py`         | `aws_lambda.py`                                               |
+| `test_azure_provider.py`     | `providers/azure.py`                                          |
+| `test_wazuh_response.py`     | `wazuh_response/` and `wazuh-policy.example.json`             |
+| `test_wazuh_integration.py`  | `integrations/custom-sentinelhub`                             |
+
+A single file can be run on its own, for example
+`python -m unittest test_aws_provider`.
 
 The Azure integration tests are skipped unless a connection string is
 provided. To run them against Azurite:
@@ -370,6 +639,8 @@ removes it afterwards.
 | `... (NoSuchBucket)`                      | Typo in the bucket name, or the profile points at a different account.      |
 | Pre-signed URL returns `SignatureDoesNotMatch` or a redirect | The URL was signed for the wrong region, pass `--aws-region`. |
 | `No Azure storage account configured`     | None of the `AZURE_STORAGE_*` variables is set.                             |
+| `could not tell which EC2 instance agent ... runs on` | The agent has no `aws.instance-id` label, see [Matching agents to instances](#matching-agents-to-instances). |
+| `security group ... has rules, refusing to use it for isolation` | The quarantine group must have no inbound and no outbound rules. |
 | `boto3 is required` / `azure-storage-blob is required` | Install the matching requirements file.                        |
 
 ## Contributing

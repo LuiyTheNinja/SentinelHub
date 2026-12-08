@@ -1,0 +1,3 @@
+# The Wazuh manager runs this on Linux, so it must keep Unix line endings
+# even when the repository is checked out on Windows.
+integrations/* text eol=lf

@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""Wazuh integration that hands every matching alert to SentinelHub.
+
+Install on the Wazuh manager:
+
+    cp integrations/custom-sentinelhub /var/ossec/integrations/
+    chmod 750 /var/ossec/integrations/custom-sentinelhub
+    chown root:wazuh /var/ossec/integrations/custom-sentinelhub
+
+and add an <integration> block named "custom-sentinelhub" to ossec.conf
+(see the README). The manager runs this script as:
+
+    custom-sentinelhub <alert file> <api key> <hook url> ...
+
+Only the alert file is used. Adjust the two paths below, or set the
+environment variables of the same name, if SentinelHub or the policy file
+live somewhere else.
+"""
+
+import os
+import sys
+
+SENTINELHUB_HOME = os.environ.get("SENTINELHUB_HOME", "/opt/sentinelhub")
+SENTINELHUB_WAZUH_POLICY = os.environ.get(
+    "SENTINELHUB_WAZUH_POLICY", "/var/ossec/etc/sentinelhub-policy.json"
+)
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        sys.stderr.write("usage: custom-sentinelhub ALERT_FILE [API_KEY] [HOOK_URL]\n")
+        return 2
+    sys.path.insert(0, SENTINELHUB_HOME)
+    try:
+        from sentinelhub import main as sentinelhub
+    except ImportError as exc:
+        sys.stderr.write(
+            "cannot load SentinelHub from %s: %s\n" % (SENTINELHUB_HOME, exc)
+        )
+        return 1
+    return sentinelhub(
+        ["wazuh", "process", sys.argv[1], "--policy", SENTINELHUB_WAZUH_POLICY]
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

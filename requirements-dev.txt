@@ -1,0 +1,3 @@
+-r requirements.txt
+-r requirements-azure.txt
+moto[s3,sts,ec2,sns,sqs]>=5.0

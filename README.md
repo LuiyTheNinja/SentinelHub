@@ -40,7 +40,7 @@ It can also respond to [Wazuh](https://wazuh.com/) alerts: send a notification, 
 
 This repository began as a fork of `nancodero/SentinelHub`. The original repository and its owner's GitHub account are no longer available (as of December 2026), so this copy is now maintained independently by [LuiyTheNinja](https://github.com/LuiyTheNinja).
 
-- 🏗️ The original project was an empty skeleton. The storage providers, the command line, the Lambda handler and the Wazuh alert response were added in this fork.
+- 🏗️ The original project was an empty skeleton. The storage providers, the command line, the Lambda handler and the Wazuh alert response were added in the initial fork, I assumably now own the project. 
 - 🌱 Development continues here. Issues and pull requests are welcome in this repository.
 - ♻️ Parts of the code, in particular the storage providers and the Wazuh response engine, will be reused in upcoming projects.
 - 📄 The original MIT license and copyright notice are kept, see [LICENSE](LICENSE).

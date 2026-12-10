@@ -608,6 +608,25 @@ A new storage backend is a subclass of `providers.base.StorageProvider` plus an 
 
 ---
 
-## 📄 License
+## 👥 Contributors & Maintainers
 
+This section recognizes the primary maintainer and individuals who have made **significant contributions** to the architecture, core features, and ongoing maintenance of this project.
+
+| Contributor | Role | Focus Areas |
+| :--- | :--- | :--- |
+| **[James Cooper](https://github.com/LuiyTheNinja)** (`@LuiyTheNinja`) | ![Primary Owner](https://img.shields.io/badge/Primary_Repo_Owner-1f425f?style=flat-square) | Architecture, Core Development, Maintenance |
+
+| *Open Slot* | ![Main Contributor](https://img.shields.io/badge/Main_Contributor-2ea44f?style=flat-square) | *Reserved for major feature & architectural contributors* |
+
+| *Open Slot* | ![Main Contributor](https://img.shields.io/badge/Main_Contributor-2ea44f?style=flat-square) | *Reserved for major feature & architectural contributors* |
+
+---
+
+### 📜 Project Lineage
+This project was originally initialized by `nancodero` as an early scaffold. While I was developing substantial additions to contribute upstream, the original repository and creator's GitHub profile were deleted. This fork now serves as the primary, actively maintained repository where the core architecture and features were built out.
+
+### 🤝 Contributing
+Only significant contributions (major features, core refactoring, security patches, or substantial documentation) are listed above. If you would like to contribute, please open an issue or submit a pull request for review. This project will remain completely opensource, while I pursue other primary avenues and projects. 
+
+## 📄 License
 This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
